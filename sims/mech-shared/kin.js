@@ -32,8 +32,24 @@ export const M = {
   vFull: 2.0, // speed at which the stride reaches full length
   vWalk: 7.0, // a quick march, the walk's top; Froude-scaled, 1.8 m/s at 1:11 is 6
   vMax: 16.0, // a run, Froude number 0.6 on the 45 m leg
-  // the run: a short stance and a flight between steps, the hips a little lower, the heel kicked up behind
-  run: {duty: 0.36, lift: 16.0, hipH: 45.2, sway: 0.5, peel: 40, fAt: [7, 0.2], fPer: 0.013},
+  // the run: a short stance and a flight between steps, the hips dropped to let the legs reach. From vWalk + 1 to vMax
+  // the stance shortens (duty) and the stride lengthens (S); the cadence follows. The stance sits back of the hip by
+  // back * S. The swing (runSwing): the trailing leg's hip-to-ankle reach and toe-down pitch, the heel kick's and the
+  // knee drive's ankle height over the sole's, the shin's swing past the landing point as a share of the stride
+  run: {
+    duty: [0.42, 0.34],
+    S: [22, 32],
+    hipH: 44.6,
+    sway: 0.5,
+    peel: 40,
+    back: 0.15,
+    trailReach: 40.4,
+    trailPitch: 42,
+    kick: 15,
+    drive: 14,
+    reach: 0.16,
+    high: 12,
+  },
   bore: 1.0, // two cylinders per joint, side by side
   rod: 0.55,
   pRated: 35e6,
@@ -78,15 +94,17 @@ const len = (a) => Math.hypot(a[0], a[1]);
 /**
  * The speed command to the gait. Walking, amp grows as the square root of speed, so the cadence falls to zero with it.
  * Past vWalk the walk turns into a run over a metre a second: the stance shortens to leave a flight between steps and
- * the cadence takes over from the stride, rising slowly with speed. The stance stride follows from both (no foot slips:
- * the planted foot travels S against the hip in duty / f seconds at the body's speed). run is 0 walking, 1 running.
+ * the stride lengthens with speed, a giant's long bounding steps; the cadence follows from both (no foot slips: the
+ * planted foot travels S against the hip in duty / f seconds at the body's speed). run is 0 walking, 1 running.
  */
 export function gaitFor(v) {
   const amp = Math.sqrt(clamp(v / M.vFull, 0, 1));
   const run = ss(M.vWalk - 0.2, M.vWalk + 1.0, v);
-  const duty = mix(M.duty, M.run.duty, run);
+  const k = clamp((v - M.vWalk - 1) / (M.vMax - M.vWalk - 1), 0, 1);
+  const dRun = mix(...M.run.duty, k);
+  const duty = mix(M.duty, dRun, run);
   const fWalk = amp > 1e-4 ? (v * M.duty) / (amp * M.stride) : 0;
-  const fRun = M.run.fAt[1] + M.run.fPer * (v - M.run.fAt[0]);
+  const fRun = (v * dRun) / mix(...M.run.S, k);
   const f = mix(fWalk, fRun, run);
   const S = f > 1e-6 ? (v * duty) / f : 0;
   return {amp, f, run, duty, S};
@@ -94,34 +112,87 @@ export function gaitFor(v) {
 // standing still: what the console and the bind ask for before any speed
 export const STAND = gaitFor(0);
 
+// the ankle above the toe for a foot pitched heel-up by pitch
+const ankleOff = (pitch) => rot(-M.toe, M.ankle, -pitch);
+// Catmull-Rom through keys [u, x, y, pitch] at uneven u
+function spline(keys, u) {
+  let i = 0;
+  while (i < keys.length - 2 && u > keys[i + 1][0]) i++;
+  const [a, b] = [keys[i], keys[i + 1]];
+  const tan = (j) => {
+    const [l, r] = [keys[Math.max(0, j - 1)], keys[Math.min(keys.length - 1, j + 1)]];
+    return [1, 2, 3].map((c) => (r[c] - l[c]) / (r[0] - l[0]));
+  };
+  const [ma, mb] = [tan(i), tan(i + 1)];
+  const h = b[0] - a[0];
+  const t = clamp((u - a[0]) / h, 0, 1);
+  const [t2, t3] = [t * t, t * t * t];
+  const [h00, h10, h01, h11] = [2 * t3 - 3 * t2 + 1, t3 - 2 * t2 + t, -2 * t3 + 3 * t2, t3 - t2];
+  return [1, 2, 3].map((c, k) => h00 * a[c] + h10 * h * ma[k] + h01 * b[c] + h11 * h * mb[k]);
+}
+
+/**
+ * The running swing, a sprinter's split, as ankle keys over the swing (u 0 lift-off, 1 touchdown): off the toe the
+ * leg straightens and trails out behind, the heel kicks up under the seat, the knee drives forward with the thigh
+ * level, the shin swings out past the landing point and the foot is clawed back to touch down. q is 0 at the slowest
+ * run, 1 at the top: the split opens with speed.
+ */
+function runSwing(u, S, q, off) {
+  const R = M.run;
+  const p0 = R.peel * D2R;
+  const a0 = ankleOff(p0);
+  const lift = [-S / 2 - off + M.toe + a0[0], a0[1]];
+  const land = [S / 2 - off, M.ankle];
+  // trailing: the leg near straight, the toe just clear of the water's floor
+  const yT = M.toe * Math.sin(R.trailPitch * D2R) + M.ankle * Math.cos(R.trailPitch * D2R) + 1.2;
+  const dT = mix(36.5, R.trailReach, q);
+  const xT = Math.min(lift[0] - 2, -Math.sqrt(Math.max(0, dT * dT - (R.hipH - yT) ** 2)));
+  const keys = [
+    [0, ...lift, p0],
+    [0.2, xT, yT, R.trailPitch * D2R],
+    [0.45, -0.22 * S, M.ankle + R.kick * (0.6 + 0.4 * q), 34 * D2R],
+    [0.66, 0.36 * S, M.ankle + R.drive * (0.6 + 0.4 * q), 12 * D2R],
+    [0.86, land[0] + R.reach * S, M.ankle + R.high * (0.6 + 0.4 * q), -10 * D2R],
+    [1, ...land, 0],
+  ];
+  const [x, y, pitch] = spline(keys, u);
+  const [ax, ay] = ankleOff(pitch);
+  return {toe: [x - ax, y - ay], pitch};
+}
+
 /** One foot at leg phase p (0 touchdown, duty lift-off), relative to the body point: toe, heel-up pitch, ankle. */
 export function footAt(p, g) {
   const {amp, run, S} = g;
   const b = g.duty;
   const peel = mix(20, M.run.peel, run) * D2R;
+  // running, the foot lands under the body and leaves far behind it
+  const off = M.run.back * S * run;
   let toeX;
   let toeY = 0;
   let pitch;
   const stance = p < b;
   if (stance) {
     const u = p / b;
-    toeX = S * (0.5 - u) + M.toe;
+    toeX = S * (0.5 - u) - off + M.toe;
     // the heel peels off over the last quarter of stance, the foot rolling on its toe
     pitch = peel * amp * ss(0.72, 1, u);
   } else {
     const u = (p - b) / (1 - b);
     // a cycloid in the world frame: the toe leaves and lands at rest; against the moving hip that reads as below
     const cyc = u - Math.sin(TAU * u) / TAU;
-    const walkX = -S / 2 + (S / b) * (cyc - (1 - b) * u);
-    // running, the foot is whipped through: the heel kicks up behind, the knee drives high and forward with the foot
-    // tucked under it, then the shin reaches out for the ground and comes down under the body
-    const k = u ** 0.75;
-    const runX = -S / 2 + S * (0.5 - 0.5 * Math.cos(Math.PI * Math.min(1, k * 1.15))) - 0.08 * S * Math.sin(Math.PI * u);
-    toeX = mix(walkX, runX, run) + M.toe;
-    toeY = mix(M.lift * Math.sin(Math.PI * u), M.run.lift * Math.sin(Math.PI * k) ** 0.8, run) * amp;
-    pitch = amp * (peel * (1 - ss(0, 0.55, u)) - 6 * D2R * ss(0.45, 0.85, u) * (1 - ss(0.88, 1, u)));
+    const walkX = -S / 2 + (S / b) * (cyc - (1 - b) * u) + M.toe;
+    const walkY = M.lift * Math.sin(Math.PI * u) * amp;
+    const walkP = amp * (peel * (1 - ss(0, 0.55, u)) - 6 * D2R * ss(0.45, 0.85, u) * (1 - ss(0.88, 1, u)));
+    if (run > 1e-3) {
+      const r = runSwing(u, S, clamp((S - M.run.S[0]) / (M.run.S[1] - M.run.S[0]), 0, 1), off);
+      toeX = mix(walkX, r.toe[0], run);
+      toeY = mix(walkY, r.toe[1], run);
+      pitch = mix(walkP, r.pitch, run);
+    } else {
+      [toeX, toeY, pitch] = [walkX, walkY, walkP];
+    }
   }
-  const [ax, ay] = rot(-M.toe, M.ankle, -pitch);
+  const [ax, ay] = ankleOff(pitch);
   return {toe: [toeX, toeY], ankle: [toeX + ax, toeY + ay], pitch, stance};
 }
 
@@ -133,7 +204,7 @@ export function footAt(p, g) {
  */
 function bounce(phi, g) {
   const w = 4 * Math.PI * g.f;
-  const dRun = w > 1e-3 ? Math.min(2.0, (2 * M.g * (Math.PI / (4 * M.run.duty) - 1)) / (w * w)) : 0;
+  const dRun = w > 1e-3 ? Math.min(2.0, (2 * M.g * (Math.PI / (4 * g.duty) - 1)) / (w * w)) : 0;
   return [
     [g.amp * (1 - g.run) * M.bob, 0.06],
     [g.amp * g.run * dRun, g.duty / 2],
@@ -325,15 +396,18 @@ const contactOf = (p, g) => {
 };
 
 // one leg's loads: the ground reaction at its centre of pressure plus the leg's own weight, carried by the actuators
-function loadsOf(L, F) {
+function loadsOf(L, F, run) {
   // centre of pressure: mid-foot while flat, the toe once the heel is up
   const cop = L.pitch > 0.02 ? L.toe2 : [L.A[0] + 1.5, L.A[1] - M.ankle];
   const mt = mountsOf(L);
   const shinCom = along(L.K, L.ts, 9.0, 0);
   const legCom = along([0, 0], L.th, 12.0, 0);
+  // walking the ground pushes straight up; running it pushes along the leg at the hip, braking as the foot lands
+  // ahead and driving as it leaves behind, F still the vertical share
+  const grf = [(-cop[0] / -cop[1]) * F * run, F];
   // load torques on the distal body about its pivot (counter-clockwise positive)
-  const tKnee = cross(sub(cop, L.K), [0, F]) + cross(sub(shinCom, L.K), [0, -M.shinMass * M.g]);
-  const tHip = cross(cop, [0, F]) + cross(legCom, [0, -M.legMass * M.g]);
+  const tKnee = cross(sub(cop, L.K), grf) + cross(sub(shinCom, L.K), [0, -M.shinMass * M.g]);
+  const tHip = cross(cop, grf) + cross(legCom, [0, -M.legMass * M.g]);
   const act = (pivot, [a, b], tau) => {
     const ab = sub(a, b);
     const l = len(ab);
@@ -369,7 +443,7 @@ export function stateAt(phi, g) {
   const share = contact.map((c) => 0.5 + ((sum > 1e-6 ? c / sum : 0) - 0.5) * amp);
   legs.forEach((L, i) => {
     const F = mix(share[i] * Ftot, runForce(L.p, g), g.run);
-    const ld = loadsOf(L, F);
+    const ld = loadsOf(L, F, g.run);
     const mt = mountsOf(ahead[i]);
     for (const key of ['hip', 'knee']) {
       const a = ld[key];

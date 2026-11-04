@@ -58,13 +58,13 @@ const DURATION = 58;
 const TOUR_SPEED0 = 3.5;
 
 const CSS = `
-html,body{background:#04070b;overflow:hidden;margin:0}
+html,body{background:#04070b;overflow:hidden;margin:0;-webkit-user-select:none;user-select:none}
 #app{position:absolute!important;inset:auto!important;left:0;top:0;width:${W}px;height:${H}px;transform-origin:0 0}
 #gl{touch-action:none;cursor:grab}
 #gl.drag{cursor:grabbing}
 .vb{pointer-events:auto;cursor:pointer}
 .vb:hover{filter:brightness(1.35)}
-.thrhit{position:absolute;pointer-events:auto;cursor:ew-resize}
+.thrhit{position:absolute;pointer-events:auto;cursor:ew-resize;touch-action:none}
 .tourchip{position:absolute;left:800px;top:48px;transform:translateX(-50%);display:flex;align-items:center;gap:7px;height:21px;padding:0 11px;border:1px solid rgba(128,170,205,.35);background:rgba(10,15,21,.9);color:#dfe7ee;font:700 8.5px Inter,sans-serif;letter-spacing:1.4px;white-space:nowrap;cursor:pointer;pointer-events:auto}
 .tourchip i{display:block;width:6px;height:6px;border-radius:50%;background:#45d4ff}
 .tourchip.on i{animation:blink 1.2s steps(2) infinite}
@@ -287,16 +287,20 @@ export function runLive() {
       speedTarget = clamp(((x - kx0) / (kx1 - kx0)) * V_MAX, 0, V_MAX);
       lastInput = T;
     };
+    // a fast drag runs off the slider over the console's text: no default, so the press never starts a selection
     thrHit.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
       takeOver();
       dragging = true;
       const up = () => {
         dragging = false;
         removeEventListener('pointermove', onMove);
         removeEventListener('pointerup', up);
+        removeEventListener('pointercancel', up);
       };
       addEventListener('pointermove', onMove);
       addEventListener('pointerup', up);
+      addEventListener('pointercancel', up);
       onMove(e);
     });
   }

@@ -205,9 +205,10 @@ export function createConsole(app) {
   };
 
   // the leg panel's frame: metres in the leg plane (hip at the origin) to panel px
-  const LS = 5.6;
-  const LX = (x) => 90 + x * LS;
-  const LY = (y) => 22 - y * LS;
+  // wide enough for the run's split: the trailing ankle 27 m behind the hip, the reaching toe 26 m ahead
+  const LS = 4.6;
+  const LX = (x) => 126 + x * LS;
+  const LY = (y) => 26 - y * LS;
   const pt = (p) => `${LX(p[0]).toFixed(1)} ${LY(p[1]).toFixed(1)}`;
   const pCol = (p) => (p > 28e6 ? C.warn : C.accent);
 
