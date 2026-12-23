@@ -220,7 +220,11 @@ export function buildMech(P) {
     const fa = group(sh, 0, -UPPER, 0);
     fa.rotation.order = 'XZY';
     box(fa, 1.8, FORE, 1.8, 0, -FORE / 2, 0, mat.frame, 0.5);
-    ball(fa, 1.6, 0, -FORE, 0, mat.joint);
+    // a clenched fist at the wrist: a palm block, the knuckle row across its front, the thumb along the side
+    box(fa, 2.8, 3.2, 2.7, 0, -FORE - 1.5, 0, mat.frame, 0.6);
+    for (let k = -1.5; k <= 1.51; k += 1) box(fa, 0.8, 0.9, 2.5, k, -FORE - 3.4, 0, mat.joint, 0.25);
+    box(fa, 1.0, 2.2, 1.0, 0, 0, 0, mat.frame, 0.4).position.set(s * 1.5, -FORE - 1.2, 0.3);
+    ball(fa, 1.4, 0, -FORE, 0, mat.joint);
     sh.rotation.set(abduct0, 0, swing0);
     // the forearm's rest bend and its turn back in toward the hip: the wrist's direction seen from the upper arm
     const w = at('wrist', s).sub(at('elbow', s)).normalize().applyQuaternion(sh.getWorldQuaternion(new THREE.Quaternion()).invert());
@@ -245,7 +249,19 @@ export function buildMech(P) {
       g.visible = false;
       flames.push(g);
     }
-    return {sh, fa, s, swing0, abduct0, elbow0: fa.rotation.z, faX0: fa.rotation.x, flames, burnLight};
+    // the hull's open hand (gipsy-glb.js cuts it off as its own segment) and a clenched fist in its place, shown while a
+    // move has the arm: the palm block, the knuckle row, the curled fingers under it and the thumb across them, sized to
+    // the model's hand
+    const hand = group(fa);
+    const fist = group(fa);
+    const k = Math.min(1.6, Math.max(0.6, at('fingers', s).distanceTo(at('wrist', s)) / 6.5));
+    const fb = (w, h, d, x, y, z, m, r) => box(fist, w * k, h * k, d * k, x * k, -FORE + y * k, z * k, m, r);
+    fb(3.4, 4.0, 4.2, 0, -2.0, 0, mat.hull, 0.6);
+    for (const z of [-1.5, -0.5, 0.5, 1.5]) fb(1.5, 1.3, 1.0, 0.7, -4.4, z, mat.silver, 0.25);
+    fb(1.7, 2.6, 4.0, -1.3, -3.5, 0, mat.hullDark, 0.4);
+    fb(1.3, 2.8, 1.3, -1.9, -2.3, -s * 1.9, mat.hull, 0.3);
+    fist.visible = false;
+    return {sh, fa, s, swing0, abduct0, elbow0: fa.rotation.z, faX0: fa.rotation.x, flames, burnLight, hand, fist};
   });
   // the GD6 chain sword: plates folded along the right forearm that run out past the hand one after another and lock
   // into a blade, flat across the swing (local x) and thin across the arm (z), its edges glowing as it heats in a cut
@@ -279,17 +295,6 @@ export function buildMech(P) {
   });
   let bladeEnd = 0;
 
-  // the shockwave off the fist at full reach: a ring facing down the punch, out and gone in half a second
-  // a thin bright edge over a faint haze filling it
-  const shock = new THREE.Group();
-  const shockMats = [[0.95, 1, '#d6efff', 2.2], [0.25, 0.95, '#7fb8d8', 0.35]].map(([r0, r1, c, k]) => {
-    const m = new THREE.MeshBasicMaterial({color: new THREE.Color(c).multiplyScalar(k), transparent: true, opacity: 0, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false, fog: false});
-    shock.add(new THREE.Mesh(new THREE.RingGeometry(r0, r1, 96), m));
-    return m;
-  });
-  shock.rotation.y = Math.PI / 2;
-  shock.visible = false;
-  root.add(shock);
 
   // ------------------------------------------------------------ legs: thigh and shin bars, knee pin, ankle ball, sole
   const act = (parent, barrel) => {
@@ -348,7 +353,7 @@ export function buildMech(P) {
   root.updateMatrixWorld(true);
   const SEG = {torso, pelvis};
   for (const g of legs) Object.assign(SEG, {[`thigh${g.s < 0 ? 'L' : 'R'}`]: g.thigh, [`shin${g.s < 0 ? 'L' : 'R'}`]: g.knee, [`foot${g.s < 0 ? 'L' : 'R'}`]: g.foot});
-  for (const a of arms) Object.assign(SEG, {[`upper${a.s < 0 ? 'L' : 'R'}`]: a.sh, [`fore${a.s < 0 ? 'L' : 'R'}`]: a.fa});
+  for (const a of arms) Object.assign(SEG, {[`upper${a.s < 0 ? 'L' : 'R'}`]: a.sh, [`fore${a.s < 0 ? 'L' : 'R'}`]: a.fa, [`hand${a.s < 0 ? 'L' : 'R'}`]: a.hand});
   // the chest plates around the turbine go to the hinged halves, the hull's own reactor face to the lid that hides
   // when they open
   const R = at('reactor');
@@ -406,6 +411,20 @@ export function buildMech(P) {
     }
   }
   const visor = new V3(4.7, 72.0, 0).sub(T0);
+  // searchlights on the shoulders: a housing on top of each pauldron, its lens aimed ahead and down at the water the
+  // machine is about to wade into
+  const LAMP_DIP = (16 * Math.PI) / 180;
+  const lensMat = glow(9, '#eef5ff');
+  const lamps = [-1, 1].map((s) => {
+    const p = at('pauldron', s).sub(T0).add(new V3(1.4, 2.0, -s * 1.2));
+    const g = group(torso, p.x, p.y, p.z);
+    g.rotation.z = -LAMP_DIP;
+    box(g, 3.0, 2.0, 2.4, -0.4, 0, 0, mat.frame, 0.4);
+    box(g, 0.6, 2.4, 2.8, 1.0, 0, 0, mat.joint, 0.2);
+    const lens = cyl(g, 0.85, 0.2, 'x', 1.35, 0, 0, lensMat, 24);
+    lens.castShadow = false;
+    return g;
+  });
 
   // ------------------------------------------------------------ posing
   const va = new V3();
@@ -448,8 +467,11 @@ export function buildMech(P) {
   const update = (s, t, ops = {}) => {
     pelvis.position.set(0, s.pel.y, s.pel.z);
     pelvis.rotation.x = s.pel.roll;
+    // running, the pelvis and the torso on it pitch forward into the charge
+    pelvis.rotation.z = -(s.pel.pitch ?? 0);
     torso.rotation.y = s.up.yaw;
     torso.rotation.z = -s.up.lean;
+    torso.rotation.x = s.up.roll ?? 0;
     arms.forEach((a, i) => {
       a.sh.rotation.set(a.abduct0, 0, a.swing0 + (a.s < 0 ? s.up.armL : s.up.armR));
       a.fa.rotation.x = a.faX0;
@@ -464,6 +486,10 @@ export function buildMech(P) {
         a.fa.rotation.x += (0 - a.fa.rotation.x) * pose.w;
         a.fa.rotation.z += (pose.elbow - a.fa.rotation.z) * pose.w;
       }
+      // the hand closes into a fist as a move takes the arm over
+      const fistOn = !!pose && pose.w > 0.25;
+      a.fist.visible = fistOn;
+      a.hand.visible = !fistOn;
       const burn = p?.burn ?? 0;
       for (const f of a.flames) {
         f.visible = burn > 0.01;
@@ -485,18 +511,6 @@ export function buildMech(P) {
     });
     bladeEnd = yb - (dep > 0.98 ? segL * 1.4 : 0);
     mat.swordEdge.emissiveIntensity = 0.4 + 7 * (s.sword?.heat ?? 0);
-    // the shockwave: the latest punch's, at its fist
-    const hit = (s.punch ?? []).filter((p) => p && p.impact > 0.01).sort((x, y) => y.impact - x.impact)[0];
-    shock.visible = !!hit;
-    if (hit) {
-      const a = arms[hit.s < 0 ? 0 : 1];
-      root.updateMatrixWorld(true);
-      shock.position.copy(root.worldToLocal(a.fa.localToWorld(vb.set(0, -FORE - 4, 0))));
-      shock.position.x += 3;
-      const r = 3 + 26 * (1 - hit.impact);
-      shock.scale.set(r, r, r);
-      for (const m of shockMats) m.opacity = hit.impact ** 1.5;
-    }
     s.legs.forEach((L, i) => {
       const g = legs[i];
       g.rootL.position.set(...L.hip);
@@ -528,6 +542,8 @@ export function buildMech(P) {
     fanA += dt * (2 + 9 * load + 4 * open + 40 * charge);
     fan.rotation.x = fanA;
     xrayNow = ops.xray ?? 0;
+    // the shoulder lamps' lenses go dark with the LIGHTS switch
+    lensMat.emissiveIntensity = 0.2 + 8.8 * (ops.lights ?? 1);
     for (const m of SHELLS) {
       m.opacity = 1 - 0.93 * xrayNow;
       m.depthWrite = xrayNow < 0.3;
@@ -559,6 +575,8 @@ export function buildMech(P) {
       swordTip: w(sword, 0, bladeEnd, 0),
       swordMid: w(sword, 0, bladeEnd * 0.6, 0),
       fists: arms.map((a) => w(a.fa, 0, -FORE - 4, 0)),
+      // each lamp's lens and the way it shines
+      lamps: lamps.map((g) => ({o: w(g, 1.6, 0, 0), d: w(g, 1, 0, 0).sub(w(g)).normalize()})),
     };
   };
   return {group: root, update, shells, edges, anchors, legs, mat, get xray() {

@@ -31,24 +31,23 @@ export const M = {
   sway: 1.2, // pelvis sway over the stance foot
   vFull: 2.0, // speed at which the stride reaches full length
   vWalk: 7.0, // a quick march, the walk's top; Froude-scaled, 1.8 m/s at 1:11 is 6
-  vMax: 16.0, // a run, Froude number 0.6 on the 45 m leg
-  // the run: a short stance and a flight between steps, the hips dropped to let the legs reach. From vWalk + 1 to vMax
-  // the stance shortens (duty) and the stride lengthens (S); the cadence follows. The stance sits back of the hip by
-  // back * S. The swing (runSwing): the trailing leg's hip-to-ankle reach and toe-down pitch, the heel kick's and the
-  // knee drive's ankle height over the sole's, the shin's swing past the landing point as a share of the stride
+  vMax: 22.0, // a sprint, 79 km/h: the stride and the hydraulics' readouts stay under rating at the top
+  // the run: the leg follows measured sprint kinematics (SPRINT_KEYS), a short stance and a flight between steps. From
+  // vWalk + 1 to vMax the stance shortens (duty) and the cadence follows from the measured sweep under the hip
   run: {
-    duty: [0.42, 0.34],
-    S: [22, 32],
-    hipH: 44.6,
+    duty: [0.40, 0.30],
     sway: 0.5,
-    peel: 40,
-    back: 0.15,
-    trailReach: 40.4,
-    trailPitch: 42,
-    kick: 15,
-    drive: 14,
-    reach: 0.16,
-    high: 12,
+    high: 12, // the swing foot's lift that leans the torso fully
+    // the charge: the measured sprint leaned into a heavy machine's charge, degrees. The thighs swing further back, the
+    // knees bend deeper and the ankles are set so the sole lands near flat and the hip stands as high leaving the ground
+    // as landing (a sweep over these three, scratch); the trunk leans into it
+    // the pitch tilts the pelvis and the torso on it as one, about the hip axis (the legs hang from the body, not the
+    // pelvis, so the feet stay put); lean bends the torso further on top of it
+    // fold scales the swing knee's bend past 30°: a sprinter folds the heel to the seat (140°), a heavy machine
+    // carries the shank about level (~100°)
+    charge: {thigh: -8, knee: 4, ankle: 18, pitch: 24, lean: 4, fold: 0.65},
+    liftLean: 3, // a leg kicked up behind pulls the torso forward over the stance foot, degrees at full lift
+    rollExtra: 3, // the pelvis rolls further with the stride, degrees at full run
   },
   bore: 1.0, // two cylinders per joint, side by side
   rod: 0.55,
@@ -91,6 +90,74 @@ const cross = (a, b) => a[0] * b[1] - a[1] * b[0];
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1]];
 const len = (a) => Math.hypot(a[0], a[1]);
 
+// ------------------------------------------------------------ the run, from measured sprint kinematics
+// Mattes, Wolff & Alizadeh (2021), J Hum Kinet 77:15-24: 26 elite sprinters at 10.6 m/s, joint angles at the stride's
+// key positions. Per leg cycle c (0 touchdown): the thigh from vertical, forward + (the paper's trunk-thigh angle less
+// an 8° trunk lean; 21° under the horizontal at the top of the knee lift), the knee's bend (180° less its angle: 24°
+// at touchdown, folded to 140° heel to seat, 95° at the top of the lift, opened to 26° before the foot claws back),
+// and the ankle's dorsiflexion (+, its 24° give and 42° push over the contact). Contact is 96 ms of a 440 ms cycle.
+// Where the swing's key positions fall in time is ours: the paper gives the angles, not the instants
+const SPRINT_OFF = 96 / 440;
+const SPRINT_KEYS = [
+  // c, thigh, knee, ankle (degrees)
+  [0, 25, 24, -11], // touchdown, the toe 0.43 leg lengths ahead of the hip
+  [0.1, 8, 31, 21], // mid-stance, the knee's give, the ankle's
+  [SPRINT_OFF, -9, 25, -21], // toe-off, the hip extended
+  [0.26, -11, 50, -30], // the hip's furthest back
+  [0.45, 15, 140, -35], // the heel folded up under the seat
+  [0.72, 69, 95, -15], // the top of the knee lift
+  [0.9, 45, 26, -8], // the shin opened, the thigh already clawing back
+];
+// one cycle, wrapped at both ends so the spline runs smoothly through touchdown
+const SPRINT_K = [[SPRINT_KEYS[6][0] - 1, ...SPRINT_KEYS[6].slice(1)], ...SPRINT_KEYS, [1, ...SPRINT_KEYS[0].slice(1)], [1 + SPRINT_KEYS[1][0], ...SPRINT_KEYS[1].slice(1)]];
+
+/** The sprinting leg at cycle c by forward kinematics from the hip: ankle and toe (hip at the origin), heel-up pitch, and
+ * the sole's lowest point. */
+function sprintLeg(c) {
+  const C = M.run.charge;
+  const [t0, k0, a0] = spline(SPRINT_K, frac(c));
+  const kd = k0 + C.knee;
+  const [th, kn, an] = [t0 + C.thigh, kd > 30 ? 30 + (kd - 30) * C.fold : kd, a0 + C.ankle].map((d) => d * D2R);
+  const ts = th - kn; // the shank from vertical
+  const ankle = [M.thigh * Math.sin(th) + M.shin * Math.sin(ts), -M.thigh * Math.cos(th) - M.shin * Math.cos(ts)];
+  // the sole square to the shank at a neutral ankle, turned up by its dorsiflexion
+  const pitch = -(ts + an);
+  const toe = rot(M.toe, -M.ankle, -pitch);
+  const heel = rot(-M.heel, -M.ankle, -pitch);
+  return {ankle, pitch, toe: [ankle[0] + toe[0], ankle[1] + toe[1]], low: ankle[1] + Math.min(toe[1], heel[1])};
+}
+// the toe's sweep under the hip over the contact, and the hip's height at touchdown and at toe-off
+const SPRINT_TD = sprintLeg(0);
+const SPRINT_TO = sprintLeg(SPRINT_OFF);
+export const SPRINT_S = SPRINT_TD.toe[0] - SPRINT_TO.toe[0];
+
+/** The pelvis's height running: over a planted foot, what puts its sole on the floor; in flight, a ballistic arc from
+ * one foot's toe-off to the other's touchdown. */
+function sprintHipY(phi, g) {
+  const d = g.duty;
+  for (const p of [frac(phi), frac(phi + 0.5)]) if (p < d) return -sprintLeg((p / d) * SPRINT_OFF).low;
+  // the leg that left the ground last is between its toe-off (d) and the other's touchdown (0.5)
+  const p = frac(phi) < 0.5 ? frac(phi) : frac(phi + 0.5);
+  const T = (0.5 - d) / Math.max(g.f, 1e-3);
+  const s = (p - d) / Math.max(g.f, 1e-3);
+  const [y0, y1] = [-SPRINT_TO.low, -SPRINT_TD.low];
+  return mix(y0, y1, s / T) + Math.min(3, 0.5 * M.g * s * (T - s));
+}
+
+/** The sprinting foot at leg phase p, body frame: planted, its toe sweeping back under the hip at the body's speed;
+ * swinging, where the joint angles put it under a hip at height hipY. */
+function sprintFoot(p, g, hipY) {
+  const d = g.duty;
+  if (p < d) {
+    const u = p / d;
+    const {pitch} = sprintLeg(u * SPRINT_OFF);
+    const toe = [mix(SPRINT_TD.toe[0], SPRINT_TO.toe[0], u), 0];
+    return {toe, pitch};
+  }
+  const L = sprintLeg(SPRINT_OFF + ((p - d) / (1 - d)) * (1 - SPRINT_OFF));
+  return {toe: [L.toe[0], hipY + L.toe[1]], pitch: L.pitch};
+}
+
 /**
  * The speed command to the gait. Walking, amp grows as the square root of speed, so the cadence falls to zero with it.
  * Past vWalk the walk turns into a run over a metre a second: the stance shortens to leave a flight between steps and
@@ -104,7 +171,7 @@ export function gaitFor(v) {
   const dRun = mix(...M.run.duty, k);
   const duty = mix(M.duty, dRun, run);
   const fWalk = amp > 1e-4 ? (v * M.duty) / (amp * M.stride) : 0;
-  const fRun = (v * dRun) / mix(...M.run.S, k);
+  const fRun = (v * dRun) / SPRINT_S;
   const f = mix(fWalk, fRun, run);
   const S = f > 1e-6 ? (v * duty) / f : 0;
   return {amp, f, run, duty, S};
@@ -132,65 +199,36 @@ function spline(keys, u) {
 }
 
 /**
- * The running swing, a sprinter's split, as ankle keys over the swing (u 0 lift-off, 1 touchdown): off the toe the
- * leg straightens and trails out behind, the heel kicks up under the seat, the knee drives forward with the thigh
- * level, the shin swings out past the landing point and the foot is clawed back to touch down. q is 0 at the slowest
- * run, 1 at the top: the split opens with speed.
+ * One foot at leg phase p (0 touchdown, duty lift-off), relative to the body point: toe, heel-up pitch, ankle. The walk
+ * plants and sweeps the foot and swings it on a cycloid; the run is the sprint's (sprintFoot), the two mixed by run.
+ * hipY is the hip's height, the running swing hangs from it.
  */
-function runSwing(u, S, q, off) {
-  const R = M.run;
-  const p0 = R.peel * D2R;
-  const a0 = ankleOff(p0);
-  const lift = [-S / 2 - off + M.toe + a0[0], a0[1]];
-  const land = [S / 2 - off, M.ankle];
-  // trailing: the leg near straight, the toe just clear of the water's floor
-  const yT = M.toe * Math.sin(R.trailPitch * D2R) + M.ankle * Math.cos(R.trailPitch * D2R) + 1.2;
-  const dT = mix(36.5, R.trailReach, q);
-  const xT = Math.min(lift[0] - 2, -Math.sqrt(Math.max(0, dT * dT - (R.hipH - yT) ** 2)));
-  const keys = [
-    [0, ...lift, p0],
-    [0.2, xT, yT, R.trailPitch * D2R],
-    [0.45, -0.22 * S, M.ankle + R.kick * (0.6 + 0.4 * q), 34 * D2R],
-    [0.66, 0.36 * S, M.ankle + R.drive * (0.6 + 0.4 * q), 12 * D2R],
-    [0.86, land[0] + R.reach * S, M.ankle + R.high * (0.6 + 0.4 * q), -10 * D2R],
-    [1, ...land, 0],
-  ];
-  const [x, y, pitch] = spline(keys, u);
-  const [ax, ay] = ankleOff(pitch);
-  return {toe: [x - ax, y - ay], pitch};
-}
-
-/** One foot at leg phase p (0 touchdown, duty lift-off), relative to the body point: toe, heel-up pitch, ankle. */
-export function footAt(p, g) {
-  const {amp, run, S} = g;
+export function footAt(p, g, hipY = M.hipH) {
+  const {amp, S} = g;
   const b = g.duty;
-  const peel = mix(20, M.run.peel, run) * D2R;
-  // running, the foot lands under the body and leaves far behind it
-  const off = M.run.back * S * run;
+  const peel = 20 * D2R;
   let toeX;
   let toeY = 0;
   let pitch;
   const stance = p < b;
   if (stance) {
     const u = p / b;
-    toeX = S * (0.5 - u) - off + M.toe;
+    toeX = S * (0.5 - u) + M.toe;
     // the heel peels off over the last quarter of stance, the foot rolling on its toe
     pitch = peel * amp * ss(0.72, 1, u);
   } else {
     const u = (p - b) / (1 - b);
     // a cycloid in the world frame: the toe leaves and lands at rest; against the moving hip that reads as below
     const cyc = u - Math.sin(TAU * u) / TAU;
-    const walkX = -S / 2 + (S / b) * (cyc - (1 - b) * u) + M.toe;
-    const walkY = M.lift * Math.sin(Math.PI * u) * amp;
-    const walkP = amp * (peel * (1 - ss(0, 0.55, u)) - 6 * D2R * ss(0.45, 0.85, u) * (1 - ss(0.88, 1, u)));
-    if (run > 1e-3) {
-      const r = runSwing(u, S, clamp((S - M.run.S[0]) / (M.run.S[1] - M.run.S[0]), 0, 1), off);
-      toeX = mix(walkX, r.toe[0], run);
-      toeY = mix(walkY, r.toe[1], run);
-      pitch = mix(walkP, r.pitch, run);
-    } else {
-      [toeX, toeY, pitch] = [walkX, walkY, walkP];
-    }
+    toeX = -S / 2 + (S / b) * (cyc - (1 - b) * u) + M.toe;
+    toeY = M.lift * Math.sin(Math.PI * u) * amp;
+    pitch = amp * (peel * (1 - ss(0, 0.55, u)) - 6 * D2R * ss(0.45, 0.85, u) * (1 - ss(0.88, 1, u)));
+  }
+  if (g.run > 1e-3) {
+    const r = sprintFoot(p, g, hipY);
+    toeX = mix(toeX, r.toe[0], g.run);
+    toeY = mix(toeY, r.toe[1], g.run);
+    pitch = mix(pitch, r.pitch, g.run);
   }
   const [ax, ay] = ankleOff(pitch);
   return {toe: [toeX, toeY], ankle: [toeX + ax, toeY + ay], pitch, stance};
@@ -215,18 +253,19 @@ function bounce(phi, g) {
 export function pelvisAt(phi, g) {
   const {amp} = g;
   return {
-    y: mix(M.hipH, M.run.hipH, g.run) - bounce(phi, g).reduce((y, b) => y + b.d * (0.5 + 0.5 * b.c), 0),
+    y: mix(M.hipH - bounce(phi, g)[0].d * (0.5 + 0.5 * bounce(phi, g)[0].c), g.run > 1e-3 ? sprintHipY(phi, g) : M.hipH, g.run),
     // over the single stance foot (phi 0.31 left, 0.81 right walking)
     z: -amp * mix(M.sway, M.run.sway, g.run) * Math.cos(TAU * (phi - 0.31)),
-    roll: amp * 1.6 * D2R * Math.cos(TAU * (phi - 0.31)),
+    roll: amp * (1.6 + M.run.rollExtra * g.run) * D2R * Math.cos(TAU * (phi - 0.31)),
+    pitch: g.run * M.run.charge.pitch * D2R,
   };
 }
 
 /** One leg. side -1 is the left (z < 0), leading at phi 0; +1 the right, half a cycle behind. */
 export function legAt(side, phi, g) {
   const p = frac(phi + (side < 0 ? 0 : 0.5));
-  const ft = footAt(p, g);
   const pel = pelvisAt(phi, g);
+  const ft = footAt(p, g, pel.y);
   const zo = side * M.hipW;
   const hip = [0, pel.y - zo * Math.sin(pel.roll), pel.z + zo * Math.cos(pel.roll)];
   const fz = side * M.trackW;
@@ -282,12 +321,16 @@ export function mountsOf(L) {
  * body pitches into it and the arms pump, bent near square. */
 export function upperAt(phi, g) {
   const {amp, run} = g;
+  // speeding up (drive 0..1, from the live page), the body twists hard against the leading leg, the leading shoulder
+  // dips and the arms swing wide; it all settles as the speed does
+  const drive = g.drive ?? 0;
   // running the arms pump hard, bent past square, and the body pitches well forward into the run
-  const sw = amp * (16 + 26 * run) * D2R * Math.cos(TAU * (phi - 0.5));
+  const sw = amp * (16 + 38 * run + 22 * drive) * D2R * Math.cos(TAU * (phi - 0.5));
   const bend = (12 + 10 * amp + 72 * run) * D2R;
   return {
-    lean: (3 + 4 * amp + 20 * run) * D2R,
-    yaw: amp * (4 + 3 * run) * D2R * Math.cos(TAU * phi),
+    lean: (3 + 4 * amp + M.run.charge.lean * run + 6 * drive) * D2R,
+    yaw: amp * (4 + 3 * run + 16 * drive) * D2R * Math.cos(TAU * phi),
+    roll: amp * 8 * drive * D2R * Math.cos(TAU * phi),
     armL: sw,
     armR: -sw,
     elbowL: bend + 0.6 * Math.max(0, sw),
@@ -301,6 +344,15 @@ export const PUNCH = {wind: 0.9, hit: 1.7, hold: 2.1, end: 3.4};
 const unit = (v) => {
   const l = Math.hypot(...v);
   return v.map((x) => x / l);
+};
+// a spherical blend of two arm directions: a straight blend through their middle shrinks toward zero and the normalise
+// then whips the arm round, so the arm rolls along the arc between them instead
+const slerp3 = (a, b, k) => {
+  const u = unit(a), v = unit(b);
+  const th = Math.acos(clamp(u[0] * v[0] + u[1] * v[1] + u[2] * v[2], -1, 1));
+  if (th < 1e-4) return u;
+  const s = Math.sin(th), wa = Math.sin((1 - k) * th) / s, wb = Math.sin(k * th) / s;
+  return u.map((x, i) => wa * x + wb * v[i]);
 };
 
 /**
@@ -317,11 +369,11 @@ export function punchAt(t, s) {
   return {
     s,
     w: ss(0, 0.45, t) * (1 - ss(PUNCH.hold, PUNCH.end, t)),
-    dir: unit(back.map((b, i) => mix(b, out[i], k))),
+    dir: slerp3(back, out, k),
     elbow: mix(118, 6, k) * D2R,
     yaw: s * mix(-14, 22, k) * D2R,
     lean: mix(2, 9, k) * D2R,
-    burn: ss(PUNCH.wind - 0.1, PUNCH.wind + 0.1, t) * (1 - ss(PUNCH.hit - 0.1, PUNCH.hit + 0.2, t)),
+    burn: ss(PUNCH.wind, PUNCH.wind + 0.12, t) * (1 - ss(PUNCH.hit - 0.1, PUNCH.hit + 0.2, t)),
     impact: t > PUNCH.hit ? Math.exp(-(t - PUNCH.hit) * 4) : 0,
   };
 }
@@ -372,7 +424,7 @@ export function swordAt(t) {
   return {
     s: 1,
     w: ss(0, 0.5, t) * (1 - ss(SWORD.hold, SWORD.back, t)),
-    dir: unit(k > 0 ? lerp3(wind, done, k) : lerp3(ready, wind, up)),
+    dir: k > 0 ? slerp3(wind, done, k) : slerp3(ready, wind, up),
     elbow: (k > 0 ? mix(70, 8, k) : mix(25, 70, up)) * D2R,
     yaw: (k > 0 ? mix(-26, 30, k) : -26 * up) * D2R,
     // the whole body leans back under the raised blade and drops forward into the cut
@@ -429,6 +481,9 @@ export function stateAt(phi, g) {
   const legs = [legAt(-1, phi, g), legAt(1, phi, g)];
   const pel = pelvisAt(phi, g);
   const up = upperAt(phi, g);
+  // running, a leg kicked up behind pulls the weight forward: the torso leans over the stance foot as far as the lift
+  const lift = Math.max(...legs.map((L) => L.footW[1])) - Math.min(...legs.map((L) => L.footW[1]));
+  up.lean += g.run * M.run.liftLean * D2R * clamp(lift / M.run.high, 0, 1.5);
   // the pelvis's vertical acceleration loads the feet beyond the static weight; in flight nothing does
   const ydd = bounce(phi, g).reduce((a, b) => a + b.d * 0.5 * b.w * b.w * b.c, 0);
   const Ftot = W * Math.max(0, 1 + ydd / M.g);
@@ -467,7 +522,11 @@ export function stateAt(phi, g) {
 
 export const REACTOR_RATED = 200e6;
 // the harbour's surface over the floor the feet stand on: mid-shin, the boots and the calves always under
-export const WATER = 15.0;
+// the harbour's depth in metres: the surface sits this far above the floor the feet stand on. ?depth=N in the page's URL
+// sets it (0 to 40; the default 15 keeps the mid-shin, the boots and the calves always under)
+const DEPTH_RAW = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('depth') : null;
+const DEPTH_URL = DEPTH_RAW === null ? NaN : Number(DEPTH_RAW);
+export const WATER = Number.isFinite(DEPTH_URL) && DEPTH_URL >= 0 ? Math.min(40, DEPTH_URL) : 15.0;
 
 /**
  * Where leg L breaks a surface at height h: the point of the shin (ankle to knee) at that height, body frame, and

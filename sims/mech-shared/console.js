@@ -6,9 +6,9 @@ import {getLang, onLang, setLang, t} from './i18n.js';
 import {HERO, M, REACTOR_RATED} from './kin.js';
 
 export const C = {ink: '#e3ebf2', mute: '#7c8b99', faint: '#2c3a47', line: 'rgba(100,190,235,.26)', panel: 'rgba(5,11,17,.8)', accent: '#45d4ff', cool: '#b9c4ce', warn: '#ff5a3c', dark: '#061018'};
-export const VIEW_KEYS = ['cine', 'leg', 'side', 'front', 'top'];
+export const VIEW_KEYS = ['cine', 'leg', 'side', 'front', 'top', 'charge'];
 // lit while on; PUNCH, CANNON and SWORD are one-shots, lit while the move plays
-export const TOGGLES = ['sword', 'cannon', 'punch', 'drain', 'xray', 'core', 'trace'];
+export const TOGGLES = ['sword', 'cannon', 'punch', 'drain', 'xray', 'core', 'trace', 'lights'];
 export const V_MAX = M.vMax;
 const CSS = `
 #app{font-family:Inter,'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Noto Sans CJK SC',system-ui,sans-serif;color:${C.ink};-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
@@ -64,7 +64,7 @@ export function createConsole(app) {
   add(`<div style="position:absolute;left:12px;right:12px;top:8px;height:24px;border-bottom:1px solid ${C.line}"></div>`);
   add(`<div class="lb" style="left:18px;top:14px;position:absolute;color:${C.ink}">${tx('top')}</div>`);
   // left of centre: the view and toggle buttons reach past the middle of the bar
-  add(`<div class="lb mono" style="position:absolute;left:330px;top:14px;color:${C.ink};letter-spacing:2px">${tx('mid')}</div>`);
+  add(`<div class="lb mono" style="position:absolute;left:300px;top:14px;color:${C.ink};letter-spacing:2px">${tx('mid')}</div>`);
   const btn = {};
   {
     let x = 1588;
@@ -78,17 +78,19 @@ export function createConsole(app) {
     btn.lang.style.cursor = 'pointer';
     x -= 6;
     right('pause', null, 84);
-    x -= 10;
-    right('trace', 'trace', 62);
+    x -= 6;
+    right('lights', 'lights', 60);
+    right('trace', 'trace', 58);
     right('core', 'core', 84);
     right('xray', 'xray', 58);
     right('drain', 'drain', 76);
-    x -= 10;
+    right('depth', null, 100);
+    x -= 6;
     right('punch', 'punch', 52);
     right('cannon', 'cannon', 66);
     right('sword', 'sword', 62);
-    x -= 10;
-    for (const k of [...VIEW_KEYS].reverse()) right(k, k === 'top' ? 'topv' : k, k.length * 7 + 22);
+    x -= 6;
+    for (const k of [...VIEW_KEYS].reverse()) right(k, k === 'top' ? 'topv' : k, k.length * 6 + 18);
     add(`<div class="lb" style="position:absolute;left:${x - 34}px;top:15px">${tx('view')}</div>`);
   }
   add(`<div class="lb" style="position:absolute;right:16px;top:36px;letter-spacing:1px;font-size:7.5px">${tx('keys')}</div>`);

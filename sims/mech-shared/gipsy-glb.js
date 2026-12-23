@@ -108,8 +108,8 @@ export function bones() {
       [`upper${k}`, joint('shoulder', s), joint('elbow', s), 4.2],
       [`upper${k}`, joint('shoulder', s), joint('pauldron', s), 3.6],
       [`fore${k}`, joint('elbow', s), joint('wrist', s), 4.4],
-      [`fore${k}`, joint('wrist', s), joint('fingers', s), 3.0],
-      [`fore${k}`, joint('wrist', s), joint('thumb', s), 2.0],
+      [`hand${k}`, joint('wrist', s), joint('fingers', s), 3.0],
+      [`hand${k}`, joint('wrist', s), joint('thumb', s), 2.0],
     );
   }
   return b;

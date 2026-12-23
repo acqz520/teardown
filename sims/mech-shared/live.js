@@ -7,12 +7,15 @@ import * as THREE from 'three';
 import {warmComposer} from '../kit/warm.js';
 import {createConsole, V_MAX, VIEW_KEYS} from './console.js';
 import {onLang, t} from './i18n.js';
-import {CANNON, cannonAt, SWORD, swordAt, gaitFor, HERO, legAt, M, PUNCH, punchAt, REACTOR_RATED, stateAt, wadeAt} from './kin.js';
+import {CANNON, cannonAt, SWORD, swordAt, gaitFor, HERO, legAt, M, PUNCH, punchAt, REACTOR_RATED, stateAt, wadeAt, WATER} from './kin.js';
 import {createMechStage} from './stage.js';
 
 const W = 1600;
 const H = 900;
 const IDLE = 25;
+// the throttle's acceleration and braking, m/s per second
+const A_UP = 4;
+const A_DOWN = 5;
 const D2R = Math.PI / 180;
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const smoother = (x) => {
@@ -30,6 +33,8 @@ const VIEW_FN = {
   side: (s, bx) => ({tx: bx + 5, ty: 40, tz: 0, az: -90, el: 3, d: 330, sx: 0, sy: -42}),
   front: (s, bx) => ({tx: bx, ty: 40, tz: 0, az: -3, el: 4, d: 335, sx: 0, sy: -42}),
   top: (s, bx) => ({tx: bx + 12, ty: 16, tz: 0, az: -55 - 6 * Math.sin(s * 0.1), el: 52, d: 380, sx: 0, sy: -30}),
+  // the charge: low over the water ahead of the machine and a little off its line, looking up as it bears down
+  charge: (s, bx) => ({tx: bx + 4, ty: 42, tz: 0, az: -17 - 7 * Math.sin(s * 0.13), el: -3, d: 255 + 22 * Math.sin(s * 0.09), sx: 0, sy: -14}),
   core: (s, bx) => ({tx: bx + 5, ty: 64, tz: 0, az: -24 - 6 * Math.sin(s * 0.15), el: 6, d: 175, sx: 0, sy: -40}),
 };
 // the auto tour: the operator's moves, in seconds; slide is [from, to, duration] on the throttle
@@ -65,6 +70,19 @@ html,body{background:#04070b;overflow:hidden;margin:0;-webkit-user-select:none;u
 .vb{pointer-events:auto;cursor:pointer}
 .vb:hover{filter:brightness(1.35)}
 .thrhit{position:absolute;pointer-events:auto;cursor:ew-resize;touch-action:none}
+.depthpn{display:none;pointer-events:auto;z-index:20}
+.depthpn.on{display:block}
+.dtrack{position:absolute;left:16px;top:54px;width:236px;height:3px;background:rgba(128,170,205,.18)}
+.dfill{position:absolute;left:0;top:0;height:3px;background:#45d4ff;box-shadow:0 0 6px rgba(69,212,255,.6)}
+.dknob{position:absolute;top:-6.5px;width:15px;height:15px;margin-left:-7.5px;border-radius:50%;background:#061018;border:1.6px solid #e3ebf2;box-shadow:0 0 0 3px rgba(69,212,255,.18)}
+.dmark{position:absolute;top:-8px;width:1px;height:19px;background:rgba(255,90,60,.55)}
+.dmark b{position:absolute;left:4px;top:-6px;font:700 6.5px Inter,sans-serif;letter-spacing:1px;color:#ff5a3c;white-space:nowrap}
+.dhit{position:absolute;left:4px;top:38px;width:260px;height:32px;cursor:ew-resize;touch-action:none}
+.dchips{position:absolute;left:16px;right:16px;top:82px;display:flex;gap:6px}
+.dchip{flex:1;height:17px;display:flex;align-items:center;justify-content:center;border:1px solid rgba(100,190,235,.26);background:rgba(10,15,21,.85);color:#e3ebf2;font:700 8px 'JetBrains Mono',monospace;letter-spacing:.6px;cursor:pointer}
+.dchip:hover{filter:brightness(1.35)}
+.dchip.on{background:#45d4ff;color:#061018;border-color:#45d4ff}
+.vb.open{border-color:#45d4ff;color:#45d4ff}
 .tourchip{position:absolute;left:800px;top:48px;transform:translateX(-50%);display:flex;align-items:center;gap:7px;height:21px;padding:0 11px;border:1px solid rgba(128,170,205,.35);background:rgba(10,15,21,.9);color:#dfe7ee;font:700 8.5px Inter,sans-serif;letter-spacing:1.4px;white-space:nowrap;cursor:pointer;pointer-events:auto}
 .tourchip i{display:block;width:6px;height:6px;border-radius:50%;background:#45d4ff}
 .tourchip.on i{animation:blink 1.2s steps(2) infinite}
@@ -141,10 +159,97 @@ export function runLive() {
   let dist = 0;
   let speed = TOUR_SPEED0;
   let speedTarget = TOUR_SPEED0;
+  // how hard the machine is speeding up, 0..1 and smoothed: it twists the body into the first steps
+  let lastSpeed = speed;
+  let drive = 0;
   let paused = false;
   let dragging = false;
-  const tog = {xray: 0, core: 0, trace: 0, drain: 0};
-  const togT = {xray: 0, core: 0, trace: 0, drain: 0};
+  // ------------------------------------------------------------ the sea's depth: a panel under its button
+  // a slider from a dry floor to just under the hip, the boot top's and the knee's heights marked, a row of presets.
+  // The setting moves at once; the sea eases to it
+  const D_MAX = 40;
+  const PRESETS = [0, 5, 15, 25, 35];
+  let depth = WATER;
+  let depthNow = WATER;
+  const TW = 236;
+  const dx = (d) => (d / D_MAX) * TW;
+  const bb = ui.btn.depth;
+  const dp = document.createElement('div');
+  dp.className = 'pn depthpn';
+  const dpX = parseFloat(bb.style.left) + parseFloat(bb.style.width) - 268;
+  Object.assign(dp.style, {left: `${dpX}px`, top: '38px', width: '268px', height: '110px'});
+  dp.innerHTML = `<div class="hd" style="position:absolute;left:12px;top:11px"><i>›››</i><span data-k="t"></span></div>
+    <div class="vl mono" data-k="v" style="position:absolute;right:14px;top:9px;color:#45d4ff"></div>
+    <div class="dtrack"><div class="dfill"></div>${[['dAnkle', M.ankle], ['dKnee', M.ankle + M.shin]]
+      .map(([k, h]) => `<div class="dmark" style="left:${dx(h).toFixed(1)}px"><b data-k="${k}"></b></div>`).join('')}<div class="dknob"></div></div>
+    <svg style="position:absolute;left:16px;top:64px" width="${TW}" height="14">${[0, 10, 20, 30, 40]
+      .map((v) => `<line x1="${dx(v)}" x2="${dx(v)}" y1="0" y2="4" stroke="#7c8b99" stroke-width=".8"/><text x="${Math.min(TW - 10, Math.max(4, dx(v)))}" y="12" font-size="6.5" text-anchor="middle" fill="#7c8b99">${v}${v === D_MAX ? ' m' : ''}</text>`).join('')}</svg>
+    <div class="dhit"></div>
+    <div class="dchips">${PRESETS.map((d) => `<div class="dchip" data-d="${d}"></div>`).join('')}</div>`;
+  ui.root.appendChild(dp);
+  const dEl = (k) => dp.querySelector(`[data-k=${k}]`);
+  const dFill = dp.querySelector('.dfill');
+  const dKnob = dp.querySelector('.dknob');
+  const chips = [...dp.querySelectorAll('.dchip')];
+  const labelDepth = () => {
+    bb.textContent = `${t('depth')} ${Math.round(depth)} m`;
+    dEl('t').textContent = t('depth');
+    dEl('dAnkle').textContent = t('dAnkle');
+    dEl('dKnee').textContent = t('dKnee');
+    for (const c of chips) c.textContent = +c.dataset.d === 0 ? t('dDry') : `${c.dataset.d} m`;
+  };
+  const paintDepth = () => {
+    dEl('v').textContent = `${depthNow.toFixed(1)} m`;
+    dFill.style.width = `${dx(depthNow).toFixed(1)}px`;
+    dKnob.style.left = `${dx(depth).toFixed(1)}px`;
+  };
+  // to the nearest half metre
+  const setDepth = (d) => {
+    depth = Math.round(clamp(d, 0, D_MAX) * 2) / 2;
+    labelDepth();
+    for (const c of chips) c.classList.toggle('on', Math.abs(+c.dataset.d - depth) < 0.01);
+  };
+  const toggleDepth = (on = !dp.classList.contains('on')) => {
+    dp.classList.toggle('on', on);
+    bb.classList.toggle('open', on);
+  };
+  const closeDepth = () => toggleDepth(false);
+  for (const c of chips)
+    c.addEventListener('click', () => {
+      takeOver();
+      lastInput = T;
+      setDepth(+c.dataset.d);
+    });
+  {
+    const onMove = (e) => {
+      const [x] = toStage(e.clientX, e.clientY);
+      setDepth(((x - dpX - 16) / TW) * D_MAX);
+      lastInput = T;
+    };
+    // as with the throttle: no default, so a fast drag off the track never starts a text selection
+    dp.querySelector('.dhit').addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      takeOver();
+      const up = () => {
+        removeEventListener('pointermove', onMove);
+        removeEventListener('pointerup', up);
+        removeEventListener('pointercancel', up);
+      };
+      addEventListener('pointermove', onMove);
+      addEventListener('pointerup', up);
+      addEventListener('pointercancel', up);
+      onMove(e);
+    });
+  }
+  // a press anywhere else closes the panel
+  addEventListener('pointerdown', (e) => {
+    if (dp.classList.contains('on') && !dp.contains(e.target) && !bb.contains(e.target)) closeDepth();
+  });
+  onLang(labelDepth);
+  setDepth(depth);
+  paintDepth();
+  const tog = {xray: 0, core: 0, trace: 0, drain: 0, lights: 1};
+  const togT = {xray: 0, core: 0, trace: 0, drain: 0, lights: 1};
   let view = 'cine';
   let viewAt0 = 0;
   const off = {az: 0, el: 0, k: 1};
@@ -214,6 +319,8 @@ export function runLive() {
       togT.trace = togT.trace ? 0 : 1;
       if (togT.trace) st.clearTrails();
     } else if (k === 'drain') togT.drain = togT.drain ? 0 : 1;
+    else if (k === 'lights') togT.lights = togT.lights ? 0 : 1;
+    else if (k === 'depth') toggleDepth();
     else if (k === 'punch') punch();
     else if (k === 'cannon') fire();
     else if (k === 'sword') slash();
@@ -274,7 +381,7 @@ export function runLive() {
     else startTour();
   });
   addEventListener('pointerdown', takeOver);
-  for (const k of [...VIEW_KEYS, 'sword', 'cannon', 'punch', 'drain', 'xray', 'core', 'trace', 'pause'])
+  for (const k of [...VIEW_KEYS, 'sword', 'cannon', 'punch', 'drain', 'depth', 'xray', 'core', 'trace', 'lights', 'pause'])
     ui.btn[k].addEventListener('click', () => {
       takeOver();
       const [x, y] = ui.spot(k);
@@ -307,15 +414,19 @@ export function runLive() {
   addEventListener('keydown', (e) => {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
     const key = e.key.toLowerCase();
-    const v = {1: 'cine', 2: 'leg', 3: 'side', 4: 'front', 5: 'top'}[key];
+    const v = {1: 'cine', 2: 'leg', 3: 'side', 4: 'front', 5: 'top', 6: 'charge'}[key];
     if (v) ui.btn[v].click();
     else if (key === 'x') ui.btn.xray.click();
     else if (key === 'w') ui.btn.drain.click();
+    else if (key === 'd') ui.btn.depth.click();
+    else if (key === '[' || key === ']') setDepth(depth + (key === ']' ? 1 : -1));
+    else if (key === 'escape') closeDepth();
     else if (key === 'p') ui.btn.punch.click();
     else if (key === 'f') ui.btn.cannon.click();
     else if (key === 's') ui.btn.sword.click();
     else if (key === 'c') ui.btn.core.click();
     else if (key === 't') ui.btn.trace.click();
+    else if (key === 'b') ui.btn.lights.click();
     else if (key === ' ') ui.btn.pause.click();
     else if (key === 'l') ui.btn.lang.click();
     else if (key === 'arrowright' || key === 'arrowleft') {
@@ -443,12 +554,20 @@ export function runLive() {
       const rk = Math.max(0, 1 - (T - ring.t) / 0.55);
       cursor = {x: -99, y: -99, press: false, ring: rk, ringX: ring.x, ringY: ring.y};
     }
-    speed += (speedTarget - speed) * (1 - Math.exp(-dt / 0.6));
+    // a two-thousand-tonne machine gathers speed over seconds: the throttle eases in with its acceleration held to
+    // A_UP (and its braking to A_DOWN), so a full-throttle start takes some five seconds
+    speed += clamp((speedTarget - speed) * (1 - Math.exp(-dt / 0.6)), -A_DOWN * dt, A_UP * dt);
+    if (dt > 0) drive += (clamp((speed - lastSpeed) / dt / A_UP, 0, 1) - drive) * (1 - Math.exp(-dt / 0.5));
+    lastSpeed = speed;
     // the sea drains and floods over a couple of seconds; the rest switch quickly
     for (const k in tog) tog[k] += (togT[k] - tog[k]) * (1 - Math.exp(-dt / (k === 'drain' ? 0.7 : 0.22)));
+    // the sea eases to the depth set: the panel's fill follows the sea, its knob the setting
+    depthNow += (depth - depthNow) * (1 - Math.exp(-dt / 0.7));
+    paintDepth();
 
     // the gait: speed sets amplitude and cadence, the phase integrates
     const g = gaitFor(speed);
+    g.drive = drive;
     const {amp, f} = g;
     if (!paused) {
       simT += dt;
@@ -516,7 +635,7 @@ export function runLive() {
     const since = T - viewAt0;
     const tgt = VIEW_FN[view](since, bx);
     tgt.az += off.az;
-    tgt.el = clamp(tgt.el + off.el, 1, 82);
+    tgt.el = clamp(tgt.el + off.el, view === 'charge' ? -10 : 1, 82);
     tgt.d *= off.k;
     const k = 1 - Math.exp(-dt / 0.6);
     const dAz = wrapDeg(tgt.az - cam.az);
@@ -526,11 +645,17 @@ export function runLive() {
     const load = clamp(s.reactor / REACTOR_RATED, 0, 1);
     // a heavy footfall shakes the shot: a damped vertical jolt on the look point
     const ja = simT - jolt.t;
-    const shake = ja > 0 ? jolt.k * Math.exp(-ja * 5) * Math.sin(ja * 38) * 0.5 : 0;
+    const shake = (ja > 0 ? jolt.k * Math.exp(-ja * 5) * Math.sin(ja * 38) * 0.5 : 0) * (view === 'charge' ? 2.4 : 1);
+    // the camera never goes under the sea: low shots lift their angle to stay a few metres over it
+    const camTy = cam.ty + shake * cam.d * 0.004;
+    const camD = cam.d + 30 * swing;
+    let camEl = (cam.el + 8 * swing) * D2R;
+    const over = depthNow * (1 - tog.drain) + 3;
+    if (camTy + camD * Math.sin(camEl) < over) camEl = Math.asin(clamp((over - camTy) / camD, -1, 1));
     // lightning: a double flicker every 13.7 s
     const lu = T % 13.7;
     const flash = Math.exp(-lu * 10) + (lu > 0.22 ? 0.7 * Math.exp(-(lu - 0.22) * 7) : 0);
-    const an = st.frame(s, bx, simT, {...cam, ty: cam.ty + shake * cam.d * 0.004, el: (cam.el + 8 * swing) * D2R, az: cam.az * D2R, d: cam.d + 30 * swing}, {xray: tog.xray, core: tog.core, drain: tog.drain, cannon: gun, load, trail: tog.trace, flash: Math.min(1, flash), pRated: M.pRated});
+    const an = st.frame(s, bx, simT, {...cam, ty: camTy, el: camEl, az: (cam.az + (view === 'charge' ? shake * 0.5 : 0)) * D2R, d: camD}, {xray: tog.xray, core: tog.core, drain: tog.drain, depth: depthNow, cannon: gun, load, trail: tog.trace, lights: tog.lights, flash: Math.min(1, flash), pRated: M.pRated});
 
     lastAn = an;
     if (tip && !paused && dt > 0) tipV += (an.swordTip.distanceTo(tip) / dt - tipV) * (1 - Math.exp(-dt / 0.1));
@@ -589,6 +714,7 @@ export function runLive() {
         water: st.level,
         core: tog.core,
         trace: tog.trace,
+        lights: tog.lights,
         anklePath: pathFor(g),
         reactorHist: rows12.map((h) => h.P),
         footfall: footfallOf(rows6),

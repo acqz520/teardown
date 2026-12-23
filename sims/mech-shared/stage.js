@@ -152,6 +152,78 @@ const SPRAY_VERT = /* glsl */ `attribute vec3 aSeed; attribute vec4 aImp; unifor
     gl_PointSize = uPr * (2.0 + 5.0 * aSeed.z) * clamp(300.0 / -mv.z, 0.4, 3.0);
   }`;
 const SPRAY_FRAG = /* glsl */ `varying float vA; void main(){ vec2 c = gl_PointCoord - 0.5; float a = (1.0 - smoothstep(0.1, 0.5, length(c))) * vA; if (a < 0.01) discard; gl_FragColor = vec4(0.78, 0.88, 0.95, a); }`;
+// mist: the white cloud thrown up where a shin cuts the water at speed and burst off every footfall. Soft puffs that
+// fly out, slow in the air, swell, lift and thin away; they stay where they were thrown, so the machine leaves them
+// behind as a trail. Instanced quads faced to the camera (points cap their size), the newest overwriting the oldest
+const MIST_VERT = /* glsl */ `attribute vec4 aBorn; attribute vec4 aVel; uniform float uT; varying float vA; varying vec2 vUv; varying float vSeed; varying vec3 vW;
+  void main(){
+    float age = uT - aBorn.w;
+    float life = 2.0 + aVel.w * 2.2;
+    float k = clamp(age / life, 0.0, 1.0);
+    // thrown out fast, slowed by the air, the cloud lifting slowly as it spreads
+    vec3 p = aBorn.xyz + aVel.xyz * (1.0 - exp(-1.4 * max(age, 0.0))) / 1.4 + vec3(0.0, 1.8 * max(age, 0.0), 0.0);
+    float size = mix(4.0, 18.0 + 22.0 * aVel.w, sqrt(k));
+    vA = (age < 0.0 || age > life) ? 0.0 : smoothstep(0.0, 0.08, k) * (1.0 - smoothstep(0.3, 1.0, k));
+    vUv = uv;
+    vSeed = aVel.w;
+    vec4 mv = viewMatrix * vec4(p, 1.0);
+    mv.xy += (uv - 0.5) * size;
+    vW = transpose(mat3(viewMatrix)) * (mv.xyz - viewMatrix[3].xyz);
+    gl_Position = projectionMatrix * mv;
+  }`;
+const MIST_FRAG = /* glsl */ `uniform float uOp; varying float vA; varying vec2 vUv; varying float vSeed; varying vec3 vW;
+  uniform vec3 uBO[BEAMS]; uniform vec3 uBD[BEAMS]; uniform float uBC[BEAMS]; uniform float uBK[BEAMS];
+  float h(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  float n(vec2 p){ vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(h(i), h(i + vec2(1.0, 0.0)), f.x), mix(h(i + vec2(0.0, 1.0)), h(i + vec2(1.0, 1.0)), f.x), f.y); }
+  void main(){
+    float r = length(vUv - 0.5) * 2.0;
+    // a lumpy edge so the puffs read as cloud, not discs
+    float puff = n(vUv * 4.0 + vSeed * 17.0) * 0.6 + n(vUv * 9.0 - vSeed * 5.0) * 0.4;
+    float a = (1.0 - smoothstep(0.3, 1.0, r + 0.4 * (puff - 0.5))) * vA * uOp;
+    if (a < 0.004) discard;
+    // the moon lights the tops, the undersides fall darker
+    float lit = 0.62 + 0.45 * (vUv.y - 0.5) + 0.2 * puff;
+    // the searchlights: where a beam passes through the cloud it glows, brightest near the lamp
+    float beam = 0.0;
+    for (int i = 0; i < BEAMS; i++) {
+      vec3 q = vW - uBO[i];
+      float L = length(q);
+      float c = dot(q / L, uBD[i]);
+      beam += uBK[i] * smoothstep(uBC[i], mix(uBC[i], 1.0, 0.55), c) * exp(-L * 0.0035);
+    }
+    beam = min(beam, 1.2) * (0.6 + 0.7 * puff);
+    gl_FragColor = vec4(vec3(0.56, 0.68, 0.82) * lit + vec3(0.86, 0.93, 1.0) * beam * 1.1, min(1.0, a * (0.55 + 0.45 * puff) * (1.0 + 0.9 * beam)));
+  }`;
+// a searchlight's shaft: a unit cone along +z, the lamp at the origin. Bright along its axis seen side on, soft at its
+// edge, fading with distance, cut off under the water
+const SHAFT_VERT = /* glsl */ `varying vec3 vN; varying vec3 vV; varying float vL; varying float vY;
+  void main(){
+    vec4 mv = modelViewMatrix * vec4(position, 1.0);
+    vN = normalize(normalMatrix * normal);
+    vV = normalize(-mv.xyz);
+    vL = position.z;
+    vY = (modelMatrix * vec4(position, 1.0)).y;
+    gl_Position = projectionMatrix * mv;
+  }`;
+const SHAFT_FRAG = /* glsl */ `uniform vec3 uCol; uniform float uA; uniform float uWL; uniform float uFade; varying vec3 vN; varying vec3 vV; varying float vL; varying float vY;
+  void main(){
+    float f = abs(dot(normalize(vN), normalize(vV)));
+    float a = pow(f, 3.0) * uA * exp(-vL * uFade) * (1.0 - smoothstep(0.75, 1.0, vL)) * smoothstep(0.0, 0.015, vL);
+    a *= smoothstep(uWL - 0.2, uWL + 2.0, vY);
+    if (a < 0.002) discard;
+    gl_FragColor = vec4(uCol, a);
+  }`;
+// where a shoulder lamp lands on the water: a soft pool stretched along the beam, rippling
+const POOL_FRAG = /* glsl */ `uniform vec3 uCol; uniform float uA; uniform float uT; varying vec2 vUv;
+  void main(){
+    vec2 d = (vUv - 0.5) * 2.0;
+    float r = dot(d, d);
+    float rip = 0.75 + 0.25 * sin(d.x * 23.0 + uT * 3.1) * sin(d.y * 17.0 - uT * 2.3);
+    float a = exp(-r * 3.2) * uA * rip;
+    if (a < 0.003) discard;
+    gl_FragColor = vec4(uCol, a);
+  }`;
 const RAIN_VERT = /* glsl */ `attribute vec3 aSeed; attribute float aEnd; uniform float uT; uniform vec3 uC; varying float vA;
   void main(){
     vec3 box = vec3(420.0, 200.0, 420.0);
@@ -505,6 +577,207 @@ export function createMechStage({canvas}) {
   spray.frustumCulled = false;
   spray.renderOrder = 4;
   scene.add(spray);
+  // ------------------------------------------------------------ searchlights
+  // Two lamps on the shoulders throw their beams ahead onto the water; three helicopters keeping pace with the machine
+  // hunt over it with searchlights from a hundred-odd metres up. Each beam is a soft shaft (SHAFT_FRAG), the
+  // mist glows where one passes through it (MIST_FRAG reads the same list), the shoulder lamps lay a pool of light on
+  // the sea, and the shore lights are real spotlights too, so the hull lights up as they sweep over it
+  const N_BEAMS = 5;
+  const beamU = {
+    uBO: {value: Array.from({length: N_BEAMS}, () => new V3(0, -1e4, 0))},
+    uBD: {value: Array.from({length: N_BEAMS}, () => new V3(0, -1, 0))},
+    uBC: {value: new Array(N_BEAMS).fill(0.99)},
+    uBK: {value: new Array(N_BEAMS).fill(0)},
+  };
+  const LAMP_HALF = (8 * Math.PI) / 180;
+  const SHORE_HALF = (2.6 * Math.PI) / 180;
+  const shaft = (half, col, a, fade) => {
+    const geo = new THREE.CylinderGeometry(1, 0.02, 1, 48, 1, true);
+    geo.translate(0, 0.5, 0);
+    geo.rotateX(Math.PI / 2);
+    const m = new THREE.Mesh(geo, new THREE.ShaderMaterial({
+      vertexShader: SHAFT_VERT,
+      fragmentShader: SHAFT_FRAG,
+      uniforms: {uCol: {value: new THREE.Color(col)}, uA: {value: a}, uWL: {value: 0}, uFade: {value: fade}},
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    }));
+    m.userData.tan = Math.tan(half);
+    m.userData.a = a;
+    m.frustumCulled = false;
+    m.renderOrder = 6;
+    scene.add(m);
+    glows.push(m);
+    return m;
+  };
+  /** Lays a shaft from o along unit d for len metres. */
+  const layShaft = (m, o, d, len) => {
+    m.position.copy(o);
+    m.quaternion.setFromUnitVectors(ZB, d);
+    const r = len * m.userData.tan;
+    m.scale.set(r, r, len);
+    m.material.uniforms.uWL.value = level;
+  };
+  const ZB = new V3(0, 0, 1);
+  const lampShafts = [0, 1].map(() => shaft(LAMP_HALF, '#e4eeff', 0.16, 1.4));
+  const shoreShafts = [0, 1, 2].map(() => shaft(SHORE_HALF, '#d2e2ff', 0.2, 0.6));
+  const pools = [0, 1].map(() => {
+    const geo = new THREE.PlaneGeometry(1, 1);
+    geo.rotateX(-Math.PI / 2);
+    const m = new THREE.Mesh(geo, new THREE.ShaderMaterial({
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: POOL_FRAG,
+      uniforms: {uCol: {value: new THREE.Color('#dbe8ff')}, uA: {value: 0.55}, uT: {value: 0}},
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }));
+    m.renderOrder = 4;
+    m.frustumCulled = false;
+    scene.add(m);
+    glows.push(m);
+    return m;
+  });
+  // each helicopter's lamp, a glare in the sky
+  const glareTex = (() => {
+    const c = document.createElement('canvas');
+    c.width = c.height = 64;
+    const g = c.getContext('2d');
+    const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    gr.addColorStop(0, 'rgba(255,255,255,1)');
+    gr.addColorStop(0.2, 'rgba(210,228,255,.6)');
+    gr.addColorStop(1, 'rgba(120,160,255,0)');
+    g.fillStyle = gr;
+    g.fillRect(0, 0, 64, 64);
+    return new THREE.CanvasTexture(c);
+  })();
+  const glares = [0, 1, 2].map(() => {
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({map: glareTex, color: new THREE.Color(3, 3, 3), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false}));
+    sp.scale.setScalar(26);
+    scene.add(sp);
+    glows.push(sp);
+    return sp;
+  });
+  // two of the searchlights are real lights on the hull (a third would cost every material another light)
+  const spots = [0, 1].map(() => {
+    const L = new THREE.SpotLight('#dbe7ff', 0, 0, SHORE_HALF * 1.6, 0.6, 2);
+    scene.add(L, L.target);
+    return L;
+  });
+  // where each helicopter hangs relative to the machine (keeping pace with it) and how its light hunts
+  const SHORE = [
+    {x: 230, y: 150, z: -400, ph: 0.0, w: 0.21},
+    {x: -260, y: 175, z: 300, ph: 2.1, w: 0.17},
+    {x: -130, y: 125, z: -480, ph: 4.0, w: 0.26},
+  ];
+  const sa = new V3();
+  const sb = new V3();
+  /** on 0..1: the LIGHTS switch, faded */
+  const runLights = (t, bx, lamps, on) => {
+    const lit = on > 0.01;
+    for (const m of [...lampShafts, ...shoreShafts]) {
+      m.visible = lit;
+      m.material.uniforms.uA.value = m.userData.a * on;
+    }
+    for (const g of glares) {
+      g.visible = lit;
+      g.material.opacity = on;
+    }
+    // the shoulder lamps: shafts down onto the sea ahead, a pool where they land
+    lamps.forEach((l, i) => {
+      const down = -l.d.y;
+      const reach = down > 0.02 ? Math.min(320, (l.o.y - level) / down) : 320;
+      layShaft(lampShafts[i], l.o, l.d, reach + 40);
+      const p = pools[i];
+      p.visible = lit && down > 0.05;
+      p.material.uniforms.uA.value = 0.55 * on;
+      if (p.visible) {
+        sa.copy(l.o).addScaledVector(l.d, reach);
+        p.position.set(sa.x, level + 0.08, sa.z);
+        const r = reach * Math.tan(LAMP_HALF) * 1.15;
+        p.scale.set(r / Math.max(0.15, down), 1, r);
+        p.rotation.y = Math.atan2(-l.d.z, l.d.x);
+        p.material.uniforms.uT.value = t;
+      }
+      beamU.uBO.value[i].copy(l.o);
+      beamU.uBD.value[i].copy(l.d);
+      beamU.uBC.value[i] = Math.cos(LAMP_HALF * 1.15);
+      beamU.uBK.value[i] = 0.3 * on;
+    });
+    // the helicopters' lights hunt about the machine: wandering over the hull, now and then down into the spray at its knees
+    SHORE.forEach((h, i) => {
+      sa.set(bx + h.x, h.y, h.z);
+      sb.set(bx + 6 + 22 * Math.sin(t * h.w + h.ph), 42 + 20 * Math.sin(t * h.w * 1.37 + h.ph * 2.3), 12 * Math.sin(t * h.w * 0.8 + h.ph));
+      const d = sb.clone().sub(sa);
+      const len = d.length();
+      d.divideScalar(len);
+      layShaft(shoreShafts[i], sa, d, len + 60);
+      glares[i].position.copy(sa);
+      beamU.uBO.value[2 + i].copy(sa);
+      beamU.uBD.value[2 + i].copy(d);
+      beamU.uBC.value[2 + i] = Math.cos(SHORE_HALF * 1.3);
+      beamU.uBK.value[2 + i] = 0.9 * on;
+      const L = spots[i];
+      if (L) {
+        L.position.copy(sa);
+        L.target.position.copy(sb);
+        L.target.updateMatrixWorld();
+        // the light falls off over the few hundred metres to the machine: this many candela land a couple of lux on it
+        L.intensity = 4e5 * on;
+      }
+    });
+  };
+  // the mist cloud (MIST_VERT): a ring of puffs, each its birth point and time and its throw
+  const MIST_N = 1400;
+  const mistBorn = new Float32Array(MIST_N * 4).fill(-1e4);
+  const mistVel = new Float32Array(MIST_N * 4);
+  const mistGeo = new THREE.InstancedBufferGeometry().copy(new THREE.PlaneGeometry(1, 1));
+  mistGeo.instanceCount = MIST_N;
+  mistGeo.setAttribute('aBorn', new THREE.InstancedBufferAttribute(mistBorn, 4).setUsage(THREE.DynamicDrawUsage));
+  mistGeo.setAttribute('aVel', new THREE.InstancedBufferAttribute(mistVel, 4).setUsage(THREE.DynamicDrawUsage));
+  const mistMat = new THREE.ShaderMaterial({vertexShader: MIST_VERT, fragmentShader: MIST_FRAG, uniforms: {uT: {value: 0}, uOp: {value: 0.15}, ...beamU}, defines: {BEAMS: N_BEAMS}, transparent: true, depthWrite: false});
+  const mist = new THREE.Mesh(mistGeo, mistMat);
+  mist.frustumCulled = false;
+  mist.renderOrder = 5;
+  scene.add(mist);
+  // kept out of the AO pass like the other glows, its own visibility restored after
+  glows.push(mist);
+  let mistI = 0;
+  let mistDirty = false;
+  let mistR = 9781;
+  const mrnd = () => (mistR = (mistR * 16807) % 2147483647) / 2147483647;
+  /** One puff at (x, y, z) at time t, thrown at (vx, vy, vz). */
+  const puff = (x, y, z, t, vx, vy, vz) => {
+    mistBorn.set([x, y, z, t], mistI * 4);
+    mistVel.set([vx, vy, vz, mrnd()], mistI * 4);
+    mistI = (mistI + 1) % MIST_N;
+    mistDirty = true;
+  };
+  /** A footfall's burst: a ring of puffs thrown up and out around the foot, k its strength 0..1. */
+  const mistBurst = (x, z, t, k) => {
+    if (level < 0.5) return;
+    const n = Math.round(10 + 26 * k);
+    for (let i = 0; i < n; i++) {
+      const a = mrnd() * Math.PI * 2;
+      const s = (6 + 14 * mrnd()) * (0.5 + k);
+      puff(x + Math.cos(a) * 4, level + 0.5, z + Math.sin(a) * 4, t, Math.cos(a) * s, (8 + 16 * mrnd()) * (0.4 + k), Math.sin(a) * s);
+    }
+  };
+  // the wake: puffs per second off each shin, as its speed through the water, more in deeper water
+  const wakeAcc = [0, 0];
+  const mistWake = (i, x, z, t, dt, v) => {
+    if (level < 0.5 || v < 2) return;
+    const k = Math.min(1.3, (v - 2) / 12) * Math.min(1.5, Math.max(0.4, level / 12));
+    wakeAcc[i] += 22 * k * dt;
+    while (wakeAcc[i] >= 1) {
+      wakeAcc[i] -= 1;
+      const side = mrnd() < 0.5 ? -1 : 1;
+      // off the front of the shin and both sides, pushed forward with the leg and flung out
+      puff(x + 2 + 2 * mrnd(), level + 0.3, z + side * (1.5 + 2 * mrnd()), t, v * (0.15 + 0.4 * mrnd()), (5 + 12 * mrnd()) * k + 2, side * (4 + 9 * mrnd()) * (0.5 + k));
+    }
+  };
   let slot = 0;
   let ripI = 0;
   /** A foot lands at (x, z) at time t with strength k (0..1): a ripple ring and a spray burst. */
@@ -515,12 +788,15 @@ export function createMechStage({canvas}) {
     for (let i = 0; i < PER; i++) a.array.set([x, z, t, k], (slot * PER + i) * 4);
     slot = (slot + 1) % CAP;
     a.needsUpdate = true;
+    mistBurst(x, z, t, k);
   };
   const clearImpacts = () => {
     for (const v of waterMat.uniforms.uRip.value) v.z = -1e4;
     const a = sprayGeo.attributes.aImp;
     for (let i = 0; i < CAP * PER; i++) a.array[i * 4 + 2] = -1e4;
     a.needsUpdate = true;
+    mistBorn.fill(-1e4);
+    mistDirty = true;
   };
 
   // the chest cannon's beam: a white-hot core in a blue sheath and a haze, the surface boiling along its length,
@@ -979,7 +1255,7 @@ export function createMechStage({canvas}) {
     floor.position.x = Math.round(tx / 20) * 20;
     floor.position.z = Math.round(tz / 20) * 20;
     // drain 0..1 lowers the sea onto the floor; once it is down the floor takes the shadows and the water goes
-    level = WATER * (1 - (ops.drain ?? 0));
+    level = (ops.depth ?? WATER) * (1 - (ops.drain ?? 0));
     water.visible = shade.visible = level > 0.05;
     // under water the ankle trails are drawn over everything; on the dry floor the legs hide them as they should
     for (const tr of trails) tr.line.material.depthTest = !water.visible;
@@ -1005,6 +1281,7 @@ export function createMechStage({canvas}) {
     coreLight.intensity = 3 + (ops.core ?? 0) * (6 + 14 * (ops.load ?? 0.4)) + (ops.cannon?.charge ?? 0) * 30 + (ops.cannon?.flash ?? 0) * 20;
     runBeam(t, ops.cannon?.flash ?? 0, an.muzzle, an.aim);
     runTrail(t, s.sword, an.swordBase, an.swordTip);
+    runLights(t, bx, an.lamps, ops.lights ?? 1);
     for (const tr of trails) tr.on = (ops.trail ?? 0) > 0.01;
     // each shin at the waterline: where it breaks the surface, and how fast it moves through the water there,
     // smoothed over a second or so as the wake it leaves would be
@@ -1014,9 +1291,17 @@ export function createMechStage({canvas}) {
       const pv = wade[i];
       const dt = t - pv.t;
       if (dt > 1e-4 && dt < 0.5) pv.v += (Math.hypot(x - pv.x, w.z - pv.z) / dt - pv.v) * (1 - Math.exp(-dt / 1.2));
+      if (w.wet && dt > 1e-4 && dt < 0.5) mistWake(i, x, w.z, t, dt, pv.v);
       if (dt !== 0) Object.assign(pv, {x, z: w.z, t});
       waterMat.uniforms.uLeg.value[i].set(x, w.z, w.wet ? 1 : 0, Math.min(1, pv.v / 14));
     });
+    mistMat.uniforms.uT.value = t;
+    mist.visible = water.visible;
+    if (mistDirty) {
+      mistGeo.attributes.aBorn.needsUpdate = true;
+      mistGeo.attributes.aVel.needsUpdate = true;
+      mistDirty = false;
+    }
     if (reflScale > 0 && water.visible) renderMirror(tx, ty, tz);
     composer.render();
     if (legView) renderLeg();
